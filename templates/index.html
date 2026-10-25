@@ -192,9 +192,9 @@
     </div>
 
     <!-- AI TOP PICKS BANNER: 3 BẢNG LIÊN KẾT ĐA KHUNG THỜI GIAN -->
-    <div class="glass-card rounded-2xl p-4 border border-emerald-500/30 bg-gradient-to-r from-emerald-950/30 via-gray-900/60 to-cyan-950/30 space-y-3">
+    <div id="top-picks-banner" class="glass-card rounded-2xl p-4 border border-emerald-500/30 bg-gradient-to-r from-emerald-950/30 via-gray-900/60 to-cyan-950/30 space-y-3 transition-all duration-300">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-2 border-b border-gray-800 gap-2">
-        <div class="flex items-center space-x-2">
+        <div class="flex items-center space-x-2 cursor-pointer select-none" onclick="toggleTopPicksBanner()" title="Bấm để ẩn hoặc hiện danh mục khuyến nghị">
           <span class="flex h-2 w-2 relative">
             <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
             <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
@@ -202,29 +202,42 @@
           <h2 class="text-xs sm:text-sm font-extrabold text-white tracking-wide uppercase flex items-center">
             🏆 TOP CỔ PHIẾU ĐẦU TƯ AI: SÓNG ELLIOTT + MÂY ICHIMOKU + DEEP LEARNING (3 BẢNG LIÊN KẾT)
           </h2>
+          <span id="top-picks-collapsed-indicator" class="hidden text-[10px] text-cyan-300 bg-cyan-950/60 border border-cyan-500/30 px-2 py-0.5 rounded-full font-bold ml-1 animate-pulse">
+            Đang ẩn • Bấm để mở lại
+          </span>
         </div>
-        <!-- Horizon Filters -->
-        <div class="flex items-center space-x-1 text-xs flex-wrap gap-y-1">
+        <!-- Horizon Filters & Toggle Actions -->
+        <div class="flex items-center space-x-1.5 text-xs flex-wrap gap-y-1.5">
           <span id="top-picks-timestamp" class="text-[10px] text-gray-400 mono bg-gray-900/80 px-2 py-0.5 rounded border border-gray-800 hidden sm:inline-block">Cập nhật: --:--</span>
+          
           <button onclick="refreshTopPicks()" id="btn-refresh-picks" class="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold transition" title="Quét lại toàn bộ thị trường và cập nhật danh mục mới nhất">
             <i data-lucide="refresh-cw" id="icon-refresh-picks" class="w-3.5 h-3.5"></i>
             <span class="hidden md:inline">Làm Mới</span>
           </button>
-          <button onclick="setTopPicksHorizon('all')" id="picks-tab-all" class="picks-tab-btn px-2.5 py-1 rounded-lg font-bold bg-emerald-500 text-black shadow-sm">⚡ Xem Cả 3 Bảng</button>
-          <button onclick="setTopPicksHorizon('weekly')" id="picks-tab-weekly" class="picks-tab-btn px-2.5 py-1 rounded-lg font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800">🗓️ Bảng Theo Tuần</button>
-          <button onclick="setTopPicksHorizon('monthly')" id="picks-tab-monthly" class="picks-tab-btn px-2.5 py-1 rounded-lg font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800">📅 Bảng Theo Tháng</button>
-          <button onclick="setTopPicksHorizon('yearly')" id="picks-tab-yearly" class="picks-tab-btn px-2.5 py-1 rounded-lg font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800">📈 Bảng Theo Năm</button>
+
+          <!-- Toggle Show/Hide Button -->
+          <button onclick="toggleTopPicksBanner()" id="btn-toggle-top-picks" class="flex items-center space-x-1.5 px-3 py-1 rounded-lg font-bold bg-gray-800/90 hover:bg-gray-700 text-gray-200 border border-gray-700 text-xs transition shadow-sm" title="Ẩn/Hiện bảng khuyến nghị để tập trung vào cổ phiếu đang chọn">
+            <i data-lucide="chevron-up" id="icon-toggle-top-picks" class="w-3.5 h-3.5 text-emerald-400"></i>
+            <span id="text-toggle-top-picks">Ẩn Đề Xuất</span>
+          </button>
+
+          <div id="top-picks-tabs-wrapper" class="inline-flex items-center space-x-1">
+            <button onclick="setTopPicksHorizon('all')" id="picks-tab-all" class="picks-tab-btn px-2.5 py-1 rounded-lg font-bold bg-emerald-500 text-black shadow-sm">⚡ Xem Cả 3 Bảng</button>
+            <button onclick="setTopPicksHorizon('weekly')" id="picks-tab-weekly" class="picks-tab-btn px-2.5 py-1 rounded-lg font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800">🗓️ Bảng Theo Tuần</button>
+            <button onclick="setTopPicksHorizon('monthly')" id="picks-tab-monthly" class="picks-tab-btn px-2.5 py-1 rounded-lg font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800">📅 Bảng Theo Tháng</button>
+            <button onclick="setTopPicksHorizon('yearly')" id="picks-tab-yearly" class="picks-tab-btn px-2.5 py-1 rounded-lg font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800">📈 Bảng Theo Năm</button>
+          </div>
         </div>
       </div>
 
       <!-- Container: If 'all', displays 3 side-by-side linked panels; if a single tab, displays full cards grid -->
-      <div id="top-picks-container">
+      <div id="top-picks-container" class="transition-all duration-300">
         <!-- Rendered dynamically -->
       </div>
     </div>
 
     <!-- STOCK HERO & CURRENT STATUS CARD -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <div id="stock-hero-section" class="grid grid-cols-1 lg:grid-cols-12 gap-5 scroll-mt-24">
 
       <!-- LEFT: CURRENT SYMBOL & LIVE PRICE & TRADING STATS (4 cols) -->
       <div class="lg:col-span-4 glass-card rounded-2xl p-5 flex flex-col justify-between space-y-4">
@@ -234,6 +247,10 @@
               <div class="flex items-center space-x-2">
                 <h1 id="stock-symbol-title" class="text-3xl font-black tracking-tight text-white mono">TCB</h1>
                 <span id="stock-exchange-badge" class="px-2 py-0.5 rounded text-xs font-semibold bg-gray-800 text-gray-300 border border-gray-700">HOSE</span>
+                <button onclick="toggleTopPicksBanner(false); window.scrollTo({top: 0, behavior: 'smooth'});" class="ml-2 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center space-x-1 transition shadow-sm" title="Mở lại danh sách top cổ phiếu khuyến nghị AI">
+                  <i data-lucide="layout-grid" class="w-3.5 h-3.5 text-emerald-400"></i>
+                  <span>Xem Top Đề Xuất</span>
+                </button>
               </div>
               <p id="stock-name-subtitle" class="text-sm text-gray-400 mt-0.5">Ngân hàng TMCP Kỹ Thương - Techcombank</p>
             </div>
@@ -1154,7 +1171,7 @@
         : 'border-gray-800 hover:border-emerald-500/50 bg-gray-900/90 hover:bg-gray-800/90 shadow-md hover:shadow-emerald-500/10';
 
       return `
-        <div onclick="selectStock('${p.symbol}')" class="${borderClass} rounded-xl p-3 cursor-pointer transition flex flex-col justify-between space-y-2 group">
+        <div onclick="selectStock('${p.symbol}', true)" class="${borderClass} rounded-xl p-3 cursor-pointer transition flex flex-col justify-between space-y-2 group">
           <div>
             <div class="flex items-center justify-between">
               <div class="flex items-center space-x-1.5">
@@ -1637,11 +1654,77 @@
       }
     }
 
+    // Top Picks Show/Hide Toggle Logic
+    let isTopPicksCollapsed = false;
+
+    function toggleTopPicksBanner(forceCollapse = null) {
+      const container = document.getElementById('top-picks-container');
+      const tabsWrapper = document.getElementById('top-picks-tabs-wrapper');
+      const textToggle = document.getElementById('text-toggle-top-picks');
+      const iconToggle = document.getElementById('icon-toggle-top-picks');
+      const btnToggle = document.getElementById('btn-toggle-top-picks');
+      const banner = document.getElementById('top-picks-banner');
+      const indicator = document.getElementById('top-picks-collapsed-indicator');
+
+      if (!container) return;
+
+      if (forceCollapse !== null) {
+        isTopPicksCollapsed = forceCollapse;
+      } else {
+        isTopPicksCollapsed = !isTopPicksCollapsed;
+      }
+
+      if (isTopPicksCollapsed) {
+        container.classList.add('hidden');
+        if (tabsWrapper) tabsWrapper.classList.add('hidden');
+        if (indicator) indicator.classList.remove('hidden');
+        if (textToggle) textToggle.innerText = 'Hiện Đề Xuất (3 Bảng AI)';
+        if (btnToggle) {
+          btnToggle.className = 'flex items-center space-x-1.5 px-3 py-1 rounded-lg font-bold bg-emerald-500 text-black hover:bg-emerald-400 text-xs transition shadow-md shadow-emerald-500/20';
+        }
+        if (banner) {
+          banner.classList.remove('space-y-3');
+        }
+        if (iconToggle) {
+          iconToggle.setAttribute('data-lucide', 'chevron-down');
+        }
+      } else {
+        container.classList.remove('hidden');
+        if (tabsWrapper) tabsWrapper.classList.remove('hidden');
+        if (indicator) indicator.classList.add('hidden');
+        if (textToggle) textToggle.innerText = 'Ẩn Đề Xuất';
+        if (btnToggle) {
+          btnToggle.className = 'flex items-center space-x-1.5 px-3 py-1 rounded-lg font-bold bg-gray-800/90 hover:bg-gray-700 text-gray-200 border border-gray-700 text-xs transition shadow-sm';
+        }
+        if (banner) {
+          banner.classList.add('space-y-3');
+        }
+        if (iconToggle) {
+          iconToggle.setAttribute('data-lucide', 'chevron-up');
+        }
+      }
+
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
     // 5. Select Stock & Load Everything (Parallel & Instantaneous UI Feedback)
-    async function selectStock(symbol) {
+    async function selectStock(symbol, fromTopPicks = false) {
       if (!symbol) return;
       symbol = symbol.trim().toUpperCase();
       currentSymbol = symbol;
+
+      // When selecting a stock from top picks, collapse the banner so single stock is not blocked
+      if (fromTopPicks) {
+        toggleTopPicksBanner(true);
+      }
+
+      // Smooth scroll to stock hero section so user instantly sees single stock chart & analysis
+      setTimeout(() => {
+        const hero = document.getElementById('stock-hero-section');
+        if (hero) {
+          hero.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 50);
 
       // Start live real-time quote streaming immediately
       startLiveQuoteStream(symbol);
@@ -2505,7 +2588,7 @@
     }
 
     function selectStockAndCloseRadar(symbol) {
-      selectStock(symbol);
+      selectStock(symbol, true);
       const modal = document.getElementById('smart-money-modal');
       if (modal) modal.classList.add('hidden');
     }

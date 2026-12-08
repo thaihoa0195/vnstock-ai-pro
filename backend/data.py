@@ -1,0 +1,259 @@
+"""Lấy dữ liệu thị trường Việt Nam.
+
+Nguồn (thử lần lượt, cái nào được dùng cái đó):
+  * Giá/khối lượng: thư viện vnstock (VCI, TCBS) -> API dchart của VNDirect
+  * Giao dịch khối ngoại: API finfo của VNDirect
+  * Chỉ số cơ bản (P/E, P/B, ROE theo quý): vnstock
+
+Dữ liệu được lưu đệm thành CSV trong data/cache để không gọi API liên tục.
+Giá cổ phiếu dùng đơn vị nghìn đồng (65.3 = 65.300 đ).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import requests
+
+from .config import CACHE_DIR, START_DATE, PRICE_CACHE_HOURS, SLOW_CACHE_HOURS
+
+log = logging.getLogger(__name__)
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+}
+
+
+class DataError(RuntimeError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Tiện ích
+# --------------------------------------------------------------------------- #
+_vn_lock = threading.Lock()
+_vn_last_call = [0.0]
+VNSTOCK_MIN_INTERVAL = 3.2  # vnstock bản miễn phí giới hạn ~20 lượt/phút
+
+
+def _throttle_vnstock():
+    with _vn_lock:
+        wait = VNSTOCK_MIN_INTERVAL - (time.time() - _vn_last_call[0])
+        if wait > 0:
+            time.sleep(wait)
+        _vn_last_call[0] = time.time()
+
+
+def _cache_file(kind: str, symbol: str) -> str:
+    return os.path.join(CACHE_DIR, f"{kind}_{symbol.upper()}.csv")
+
+
+def _read_cache(path: str, max_age_hours: float | None):
+    if not os.path.exists(path):
+        return None
+    if max_age_hours is not None and time.time() - os.path.getmtime(path) > max_age_hours * 3600:
+        return None
+    try:
+        return pd.read_csv(path, parse_dates=["date"])
+    except Exception:  # file hỏng
+        return None
+
+
+def _normalize_ohlcv(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [str(c).lower() for c in df.columns]
+    if "date" not in df.columns:
+        for cand in ("time", "tradingdate", "trading_date"):
+            if cand in df.columns:
+                df = df.rename(columns={cand: "date"})
+                break
+    need = ["date", "open", "high", "low", "close", "volume"]
+    missing = [c for c in need if c not in df.columns]
+    if missing:
+        raise DataError(f"Thiếu cột {missing}")
+    df = df[need]
+    df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None).dt.normalize()
+    for c in need[1:]:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = (df.dropna(subset=["close"]).drop_duplicates("date", keep="last")
+            .sort_values("date").reset_index(drop=True))
+    df = df[df["close"] > 0]
+    # Chuẩn hoá về nghìn đồng cho cổ phiếu (một số nguồn trả về đồng)
+    if symbol.upper() != "VNINDEX" and len(df) and df["close"].median() > 1000:
+        for c in ("open", "high", "low", "close"):
+            df[c] = df[c] / 1000.0
+    if len(df) < 30:
+        raise DataError("Quá ít dữ liệu")
+    return df
+
+
+# --------------------------------------------------------------------------- #
+# Giá
+# --------------------------------------------------------------------------- #
+def _prices_vnstock(symbol: str, start: str, end: str, source: str) -> pd.DataFrame:
+    from vnstock import Vnstock  # import chậm, chỉ khi cần
+    _throttle_vnstock()
+    stock = Vnstock().stock(symbol=symbol, source=source)
+    df = stock.quote.history(start=start, end=end, interval="1D")
+    return _normalize_ohlcv(df, symbol)
+
+
+def _prices_vndirect(symbol: str, start: str, end: str) -> pd.DataFrame:
+    t0 = int(pd.Timestamp(start).timestamp())
+    t1 = int((pd.Timestamp(end) + pd.Timedelta(days=1)).timestamp())
+    r = requests.get(
+        "https://dchart-api.vndirect.com.vn/dchart/history",
+        params={"resolution": "D", "symbol": symbol, "from": t0, "to": t1},
+        headers=HEADERS, timeout=25,
+    )
+    r.raise_for_status()
+    j = r.json()
+    if j.get("s") != "ok" or not j.get("t"):
+        raise DataError(f"VNDirect: không có dữ liệu cho {symbol}")
+    dates = (pd.to_datetime(j["t"], unit="s", utc=True)
+               .tz_convert("Asia/Ho_Chi_Minh").tz_localize(None).normalize())
+    df = pd.DataFrame({"date": dates, "open": j["o"], "high": j["h"],
+                       "low": j["l"], "close": j["c"], "volume": j["v"]})
+    return _normalize_ohlcv(df, symbol)
+
+
+def get_prices(symbol: str, refresh: bool = False) -> pd.DataFrame:
+    symbol = symbol.upper().strip()
+    path = _cache_file("px", symbol)
+    if not refresh:
+        cached = _read_cache(path, PRICE_CACHE_HOURS)
+        if cached is not None:
+            return cached
+    end = datetime.now().strftime("%Y-%m-%d")
+    errors = []
+    attempts = [
+        ("vnstock-VCI", lambda: _prices_vnstock(symbol, START_DATE, end, "VCI")),
+        ("vndirect", lambda: _prices_vndirect(symbol, START_DATE, end)),
+        ("vnstock-TCBS", lambda: _prices_vnstock(symbol, START_DATE, end, "TCBS")),
+    ]
+    for name, fn in attempts:
+        try:
+            df = fn()
+            df.to_csv(path, index=False)
+            log.info("Giá %s: %d phiên từ %s", symbol, len(df), name)
+            return df
+        except Exception as e:  # thử nguồn tiếp theo
+            errors.append(f"{name}: {e}")
+    stale = _read_cache(path, None)
+    if stale is not None:
+        log.warning("Dùng dữ liệu cũ cho %s (%s)", symbol, "; ".join(errors))
+        return stale
+    raise DataError(f"Không lấy được giá {symbol}: " + " | ".join(errors))
+
+
+# --------------------------------------------------------------------------- #
+# Khối ngoại
+# --------------------------------------------------------------------------- #
+def _foreign_vndirect(symbol: str) -> pd.DataFrame:
+    r = requests.get(
+        "https://finfo-api.vndirect.com.vn/v4/foreigns",
+        params={"q": f"code:{symbol}~tradingDate:gte:{START_DATE}",
+                "sort": "tradingDate", "size": 5000, "page": 1},
+        headers=HEADERS, timeout=25,
+    )
+    r.raise_for_status()
+    rows = r.json().get("data", [])
+    if not rows:
+        raise DataError("không có dữ liệu khối ngoại")
+    df = pd.DataFrame(rows)
+    cols = {c.lower(): c for c in df.columns}
+    dcol = cols.get("tradingdate") or cols.get("date")
+    if "netval" in cols:
+        net = pd.to_numeric(df[cols["netval"]], errors="coerce")
+    elif "buyval" in cols and "sellval" in cols:
+        net = (pd.to_numeric(df[cols["buyval"]], errors="coerce")
+               - pd.to_numeric(df[cols["sellval"]], errors="coerce"))
+    else:
+        raise DataError("thiếu cột giá trị mua/bán ròng")
+    out = pd.DataFrame({"date": pd.to_datetime(df[dcol]).dt.normalize(),
+                        "foreign_net_val": net})
+    return out.dropna().drop_duplicates("date").sort_values("date").reset_index(drop=True)
+
+
+def get_foreign(symbol: str) -> pd.DataFrame:
+    """Giá trị mua ròng của khối ngoại theo ngày (đồng). Rỗng nếu không lấy được."""
+    symbol = symbol.upper()
+    path = _cache_file("fr", symbol)
+    cached = _read_cache(path, SLOW_CACHE_HOURS)
+    if cached is not None:
+        return cached
+    try:
+        df = _foreign_vndirect(symbol)
+        df.to_csv(path, index=False)
+        return df
+    except Exception as e:
+        log.info("Khối ngoại %s: %s", symbol, e)
+        stale = _read_cache(path, None)
+        return stale if stale is not None else pd.DataFrame(columns=["date", "foreign_net_val"])
+
+
+# --------------------------------------------------------------------------- #
+# Chỉ số cơ bản theo quý
+# --------------------------------------------------------------------------- #
+REPORT_LAG_DAYS = 45  # BCTC quý thường công bố trong ~45 ngày sau khi hết quý
+
+
+def _fundamentals_vnstock(symbol: str) -> pd.DataFrame:
+    from vnstock import Vnstock
+    _throttle_vnstock()
+    stock = Vnstock().stock(symbol=symbol, source="VCI")
+    raw = stock.finance.ratio(period="quarter", lang="en", dropna=True)
+    df = raw.copy()
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = [str(c[-1]) for c in df.columns]
+    df.columns = [str(c).strip() for c in df.columns]
+
+    def find(pred):
+        for c in df.columns:
+            if pred(c.lower()):
+                return c
+        return None
+
+    ycol = find(lambda c: c in ("yearreport", "year"))
+    qcol = find(lambda c: c in ("lengthreport", "quarter"))
+    pe = find(lambda c: c.replace(" ", "") in ("p/e", "pe"))
+    pb = find(lambda c: c.replace(" ", "") in ("p/b", "pb"))
+    roe = find(lambda c: c.startswith("roe"))
+    if not (ycol and qcol):
+        raise DataError("không nhận diện được cột năm/quý")
+    year = pd.to_numeric(df[ycol], errors="coerce")
+    q = pd.to_numeric(df[qcol], errors="coerce")
+    ok = year.notna() & q.between(1, 4)
+    quarter_end = pd.PeriodIndex.from_fields(
+        year=year[ok].astype(int), quarter=q[ok].astype(int), freq="Q"
+    ).to_timestamp(how="end").normalize()
+    out = pd.DataFrame({"date": quarter_end + pd.Timedelta(days=REPORT_LAG_DAYS)})
+    for name, col in (("pe", pe), ("pb", pb), ("roe", roe)):
+        out[name] = pd.to_numeric(df.loc[ok, col], errors="coerce").values if col else np.nan
+    if roe and out["roe"].abs().median() > 1.5:  # dạng phần trăm -> tỷ lệ
+        out["roe"] = out["roe"] / 100.0
+    return out.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
+
+
+def get_fundamentals(symbol: str) -> pd.DataFrame:
+    """P/E, P/B, ROE theo quý, đánh dấu theo NGÀY CÔNG BỐ ước tính (tránh nhìn trước)."""
+    symbol = symbol.upper()
+    path = _cache_file("fu", symbol)
+    cached = _read_cache(path, SLOW_CACHE_HOURS * 3)
+    if cached is not None:
+        return cached
+    try:
+        df = _fundamentals_vnstock(symbol)
+        df.to_csv(path, index=False)
+        return df
+    except Exception as e:
+        log.info("Cơ bản %s: %s", symbol, e)
+        stale = _read_cache(path, None)
+        return stale if stale is not None else pd.DataFrame(columns=["date", "pe", "pb", "roe"])

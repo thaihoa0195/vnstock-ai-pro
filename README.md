@@ -1,50 +1,82 @@
-# 📈 VN-Stock AI Pro - Hệ Thống Phân Tích & Dự Báo Đường Giá Chứng Khoán Việt Nam 24/7
+# VN-Stock AI Pro v2 — Dự báo xác suất bằng học máy
 
-> Nền tảng phân tích kỹ thuật hành động giá (Price Action) và dự báo đường giá (Price Path Prediction T+1 đến T+10) tích hợp AI dành riêng cho thị trường chứng khoán Việt Nam (HOSE, HNX, UPCOM).
+Bản viết lại hoàn toàn. Khác biệt chính so với bản cũ:
 
----
+| Bản cũ | Bản mới |
+|---|---|
+| Sóng Elliott, Ichimoku, Fibo vẽ từ giá có sẵn | Mô hình học máy (Gradient Boosting) học từ ~10 năm dữ liệu của 30 mã VN30 |
+| Chỉ dùng giá | Giá + khối lượng + VN-Index + độ rộng thị trường + **khối ngoại** + **P/E, P/B, ROE** |
+| "Thắng 89.5%" không kiểm chứng | Kiểm thử **walk-forward**: chỉ dùng quá khứ để dự báo tương lai chưa thấy, so với cách đoán đơn giản |
+| Kết luận cứng (mua/bán) | **Xác suất** tăng sau 5/10/20 phiên + **vùng giá** 10%–90% |
+| Không biết đúng sai | **Nhật ký dự báo**: lưu mọi dự báo, tự chấm điểm khi đến hạn |
 
-## 🌟 Điểm Nổi Bật
+> Không mô hình nào dự báo chính xác giá cổ phiếu. Với dữ liệu thật, mô hình tốt
+> thường chỉ đúng khoảng 52–58%. Web hiển thị con số thật, kể cả khi nó không đẹp.
 
-- **Biểu đồ thời gian thực TradingView Lightweight Charts**: Nến Nhật chuyên nghiệp, hiển thị khối lượng, SMA 20, SMA 50, Bollinger Bands, RSI(14), MACD.
-- **AI Đa Nhân Tố (Multi-factor AI Scoring)**: Chấm điểm kỹ thuật 0–100, xác định vùng gom hàng (Entry Zone), mục tiêu chốt lời (TP1, TP2), điểm cắt lỗ (Stop Loss) và tỷ lệ Lời/Lỗ (Risk:Reward).
-- **Dự Báo Đường Giá T+1 đến T+10 (AI Price Path Projection)**: Mô phỏng nón biến động (Volatility Cone) với 3 kịch bản: Cơ sở (Base Case), Lạc quan (Bull Case +1.65σ), Bi quan (Bear Case -1.65σ) vẽ trực tiếp lên biểu đồ.
-- **Top 5 Cổ Phiếu Tiềm Năng**: Tự động lọc các mã có dòng tiền vào mạnh, xác suất sinh lời cao nhất.
-- **Trợ Lý AI 1-kèm-1**: Tư vấn chiến lược, vùng kháng cự/hỗ trợ, giải đáp mã cổ phiếu ngay lập tức.
-- **Không Cần Bật Máy Tính 24/7**: Ứng dụng chạy trên Cloud độc lập, máy tính cá nhân tắt vẫn online bình thường.
+## Cấu trúc
 
----
-
-## 🚀 Hướng Dẫn Triển Khai Chạy Online 24/7 (Miễn Phí)
-
-### Cách 1: Triển khai 1-Click lên Render.com (Khuyên dùng - Ổn định nhất)
-1. Đăng ký tài khoản miễn phí tại [render.com](https://render.com) (Đăng nhập bằng tài khoản GitHub).
-2. Nhấn nút **"New +"** ở góc trên chọn **"Web Service"**.
-3. Chọn Repository GitHub của bạn.
-4. Render sẽ tự động đọc tệp `render.yaml` và cấu hình:
-   - **Environment**: Python
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-5. Nhấn **"Deploy Web Service"**.
-6. Sau 2-3 phút, bạn sẽ có link vĩnh viễn dạng: `https://ten-ung-dung.onrender.com` chạy 24/24 kể cả khi tắt máy tính!
-
----
-
-### Cách 2: Triển khai lên Hugging Face Spaces (Chạy 24/7 vĩnh viễn)
-1. Truy cập [huggingface.co/spaces](https://huggingface.co/spaces) và tạo Space mới.
-2. Chọn **Space SDK: Docker** (hoặc Blank).
-3. Đẩy code lên Space hoặc kết nối GitHub.
-4. Hugging Face sẽ tự động build từ `Dockerfile` và cấp link HTTPS 24/7.
-
----
-
-## 💻 Hướng Dẫn Chạy Cục Bộ (Local PC)
-
-```bash
-# 1. Cài đặt thư viện
-pip install -r requirements.txt
-
-# 2. Khởi chạy máy chủ
-python main.py
 ```
-Mở trình duyệt truy cập: `http://localhost:8000`
+backend/
+  config.py     cấu hình (rổ mã, khung dự báo, tham số kiểm thử)
+  data.py       lấy dữ liệu: vnstock (VCI/TCBS) → VNDirect, có lưu đệm
+  features.py   34 đặc trưng, không nhìn trước tương lai
+  model.py      phân loại xác suất (có hiệu chỉnh) + hồi quy phân vị + giải thích
+  backtest.py   kiểm thử walk-forward, bảng hiệu chỉnh, chiến lược minh hoạ
+  service.py    điều phối, huấn luyện lại tự động, nhật ký SQLite
+  app.py        API FastAPI
+static/         giao diện (HTML/CSS/JS, biểu đồ lightweight-charts)
+tests/          kiểm tra bằng dữ liệu giả lập
+```
+
+## Chạy trên máy (Windows)
+
+Cần Python 3.10+. Nháy đúp `run_windows.bat`, hoặc:
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn main:app --port 8000
+```
+
+Mở http://localhost:8000. **Lần đầu** mất khoảng 3–6 phút để tải dữ liệu 30 mã và
+huấn luyện (thanh trạng thái góc trên hiển thị tiến độ). Kiểm thử walk-forward chạy
+tiếp ở nền thêm vài phút. Những lần sau dùng lại dữ liệu và mô hình đã lưu trong `data/`.
+
+## Đưa lên Render
+
+1. Đẩy thư mục này lên một repo GitHub.
+2. Trên Render: **New → Blueprint** và chọn repo (đã có sẵn `render.yaml`), hoặc
+   **New → Web Service** với:
+   - Build: `pip install -r requirements.txt`
+   - Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+
+Lưu ý:
+- Gói miễn phí của Render xoá ổ đĩa mỗi lần deploy/khởi động lại → mô hình phải
+  huấn luyện lại và **nhật ký dự báo bị mất**. Muốn giữ, gắn một Persistent Disk và
+  đặt biến môi trường `DATA_DIR` trỏ vào đó.
+- Một số nguồn dữ liệu chứng khoán VN đôi khi chặn IP nước ngoài. Nếu trạng thái
+  báo lỗi tải dữ liệu, hãy chạy trên máy ở Việt Nam hoặc thử lại sau.
+
+## Kiểm tra lõi mô hình
+
+```
+python -m tests.test_synthetic
+```
+
+Bài kiểm tra tạo dữ liệu giả lập và xác nhận:
+1. Với giá ngẫu nhiên thuần, mô hình **không** "đoán đúng" (AUC ≈ 0,5) → không rò rỉ dữ liệu tương lai.
+2. Khi có tín hiệu ẩn trong dòng tiền khối ngoại, mô hình phát hiện được và chỉ ra đúng yếu tố đó.
+
+## Cách đọc kết quả
+
+- **Xác suất tăng**: 50% = không biết. Trên 55% hoặc dưới 45% mới đáng chú ý.
+- **AUC**: 0,50 là đoán mò. Với cổ phiếu, 0,53–0,56 đã là lợi thế thật.
+- **Bảng hiệu chỉnh**: nếu mô hình nói 60% mà thực tế chỉ tăng 50% thì đừng tin con số 60%.
+- **Yếu tố tác động**: mỗi yếu tố đang cộng/trừ bao nhiêu điểm phần trăm xác suất so với mức bình thường.
+
+## Hướng nâng cấp tiếp
+
+- Thêm dữ liệu tự doanh, lãi suất liên ngân hàng, tỷ giá.
+- Mở rộng rổ huấn luyện ra VN100 (nhiều dữ liệu hơn, nhưng chạy chậm hơn).
+- Thử LightGBM và chọn tham số bằng walk-forward.

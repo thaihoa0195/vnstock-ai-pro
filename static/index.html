@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VN-Stock AI Pro – Dự báo xác suất có kiểm chứng</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>
+    </div>
+    <div>
+      <h1>VN-Stock AI Pro <span class="tag">v2 · ML</span></h1>
+      <p>Dự báo xác suất bằng học máy — có kiểm thử walk-forward minh bạch</p>
+    </div>
+  </div>
+  <div class="top-right">
+    <div class="pill" id="vnindex"><span class="muted">VN-INDEX</span> <b class="mono">—</b> <span class="mono chg"></span></div>
+    <div class="pill" id="breadth" title="Tỷ lệ mã VN30 đang nằm trên MA50"><span class="muted">Độ rộng</span> <b class="mono">—</b></div>
+    <div class="pill status" id="status"><span class="dot"></span><span class="txt">Đang kết nối…</span></div>
+  </div>
+</header>
+
+<main>
+  <section class="search">
+    <form id="searchForm">
+      <input id="symbolInput" maxlength="10" placeholder="Nhập mã cổ phiếu (VD: VHM, FPT, HPG)" autocomplete="off">
+      <button type="submit">Dự báo</button>
+    </form>
+    <div class="chips" id="chips"></div>
+  </section>
+
+  <div class="banner" id="banner" hidden></div>
+
+  <section class="grid">
+    <div class="card chart-card">
+      <div class="card-head">
+        <div>
+          <div class="sym" id="symTitle">—</div>
+          <div class="muted small" id="symSub">Chọn một mã để xem dự báo</div>
+        </div>
+        <div class="price-box">
+          <div class="mono price" id="symPrice">—</div>
+          <div class="muted small" id="symDate"></div>
+        </div>
+      </div>
+      <div class="tabs" id="coneTabs"></div>
+      <div id="chart" class="chart"></div>
+      <div class="legend small">
+        <span><i class="sw q90"></i>Kịch bản tốt (90%)</span>
+        <span><i class="sw q50"></i>Trung vị</span>
+        <span><i class="sw q10"></i>Kịch bản xấu (10%)</span>
+        <span class="muted">· 80% khả năng giá rơi vào vùng giữa hai đường đứt</span>
+      </div>
+    </div>
+
+    <div class="card forecast-card">
+      <h2>Dự báo của mô hình</h2>
+      <div id="forecast" class="forecast"><div class="empty">Chưa có dữ liệu</div></div>
+      <h3>Yếu tố đang tác động <span class="muted small" id="drvH"></span></h3>
+      <div id="drivers" class="drivers"></div>
+      <div id="coverage" class="coverage small"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="sec-head">
+      <div>
+        <h2>Mô hình đúng đến đâu? <span class="muted small">Kiểm thử walk-forward trên dữ liệu mô hình chưa từng thấy</span></h2>
+      </div>
+      <div class="tabs" id="btTabs"></div>
+    </div>
+    <div id="btVerdict" class="bt-verdict"></div>
+    <div class="kpis" id="btKpis"></div>
+    <div class="bt-grid">
+      <div>
+        <h3>Độ tin cậy của xác suất <span class="muted small">(mô hình nói X% → thực tế tăng bao nhiêu %)</span></h3>
+        <div id="calib" class="calib"></div>
+      </div>
+      <div>
+        <h3>Chiến lược minh hoạ <span class="muted small">(mua 5 mã xác suất cao nhất, đã trừ phí 0,3%)</span></h3>
+        <div id="equity" class="equity"></div>
+        <div class="legend small"><span><i class="sw q50"></i>Theo mô hình</span><span><i class="sw bench"></i>Mua đều cả rổ VN30</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Radar VN30 <span class="muted small">xếp theo xác suất tăng 10 phiên</span></h2>
+      <div class="table-wrap"><table id="scanTable"><thead><tr>
+        <th>Mã</th><th>Giá</th><th>Tăng 5p</th><th>Tăng 10p</th><th>Tăng 20p</th><th>Trung vị 10p</th>
+      </tr></thead><tbody><tr><td colspan="6" class="empty">Đang tải…</td></tr></tbody></table></div>
+    </div>
+    <div class="card">
+      <h2>Nhật ký dự báo <span class="muted small">dự báo cũ đối chiếu với giá thật</span></h2>
+      <div id="trackSum" class="kpis small-kpis"></div>
+      <div class="table-wrap"><table id="trackTable"><thead><tr>
+        <th>Ngày</th><th>Mã</th><th>Khung</th><th>Xác suất tăng</th><th>Thực tế</th><th>Kết quả</th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <footer>
+    <p><b>Lưu ý:</b> Không mô hình nào dự báo chính xác giá cổ phiếu. Các con số ở đây là <b>xác suất</b> rút ra từ dữ liệu quá khứ
+    và chỉ có giá trị tham khảo, không phải khuyến nghị mua bán. Hãy xem phần “Mô hình đúng đến đâu?” để biết mức độ tin cậy thật.</p>
+  </footer>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

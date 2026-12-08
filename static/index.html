@@ -30,13 +30,25 @@
 <main>
   <section class="search">
     <form id="searchForm">
-      <input id="symbolInput" maxlength="10" placeholder="Nhập mã cổ phiếu (VD: VHM, FPT, HPG)" autocomplete="off">
+      <input id="symbolInput" maxlength="10" list="symbolList" placeholder="Nhập mã bất kỳ (VD: VHM, DGC, PNJ)" autocomplete="off">
+      <datalist id="symbolList"></datalist>
       <button type="submit">Dự báo</button>
     </form>
     <div class="chips" id="chips"></div>
   </section>
 
   <div class="banner" id="banner" hidden></div>
+
+  <section class="card top-card">
+    <div class="sec-head">
+      <div>
+        <h2>Top 5 mã đề xuất <span class="muted small" id="topSub">xác suất tăng cao nhất toàn thị trường</span></h2>
+      </div>
+      <div class="tabs" id="topTabs"></div>
+    </div>
+    <div id="topPicks" class="top-grid"><div class="empty">Đang quét toàn thị trường…</div></div>
+    <div class="muted small" id="topNote"></div>
+  </section>
 
   <section class="grid">
     <div class="card chart-card">
@@ -86,17 +98,23 @@
       <div>
         <h3>Chiến lược minh hoạ <span class="muted small">(mua 5 mã xác suất cao nhất, đã trừ phí 0,3%)</span></h3>
         <div id="equity" class="equity"></div>
-        <div class="legend small"><span><i class="sw q50"></i>Theo mô hình</span><span><i class="sw bench"></i>Mua đều cả rổ VN30</span></div>
+        <div class="legend small"><span><i class="sw q50"></i>Theo mô hình</span><span><i class="sw bench"></i>Mua đều nhóm mã thanh khoản cao</span></div>
       </div>
     </div>
   </section>
 
   <section class="grid2">
     <div class="card">
-      <h2>Radar VN30 <span class="muted small">xếp theo xác suất tăng 10 phiên</span></h2>
+      <h2>Radar toàn thị trường <span class="muted small" id="scanSub">xếp theo xác suất tăng 10 phiên</span></h2>
+      <div class="filters">
+        <select id="fEx"><option value="">Mọi sàn</option><option>HOSE</option><option>HNX</option><option>UPCOM</option></select>
+        <select id="fLiq"><option value="1000000000">GTGD ≥ 1 tỷ/phiên</option><option value="10000000000">≥ 10 tỷ/phiên</option><option value="50000000000">≥ 50 tỷ/phiên</option><option value="0">Tất cả (kể cả mã ít thanh khoản)</option></select>
+        <select id="fSort"><option value="p10">Xếp: tăng 10 phiên</option><option value="p5">Xếp: tăng 5 phiên</option><option value="p20">Xếp: tăng 20 phiên</option><option value="liq">Xếp: thanh khoản</option></select>
+        <input id="fQ" placeholder="Lọc mã / tên…">
+      </div>
       <div class="table-wrap"><table id="scanTable"><thead><tr>
-        <th>Mã</th><th>Giá</th><th>Tăng 5p</th><th>Tăng 10p</th><th>Tăng 20p</th><th>Trung vị 10p</th>
-      </tr></thead><tbody><tr><td colspan="6" class="empty">Đang tải…</td></tr></tbody></table></div>
+        <th>Mã</th><th>Sàn</th><th>Giá</th><th>GTGD</th><th>Tăng 5p</th><th>Tăng 10p</th><th>Tăng 20p</th><th>Trung vị 10p</th>
+      </tr></thead><tbody><tr><td colspan="8" class="empty">Đang tải…</td></tr></tbody></table></div>
     </div>
     <div class="card">
       <h2>Nhật ký dự báo <span class="muted small">dự báo cũ đối chiếu với giá thật</span></h2>

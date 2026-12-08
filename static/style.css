@@ -110,4 +110,17 @@ th{position:sticky;top:0;background:var(--card);text-align:left;color:var(--mute
 td{padding:8px;border-bottom:1px solid #15233a;font-family:var(--mono)}
 #scanTable tbody tr{cursor:pointer} #scanTable tbody tr:hover{background:var(--card2)}
 .pbadge{padding:2px 6px;border-radius:5px}
+.top-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:6px 0 10px}
+@media(max-width:1100px){.top-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.pick{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;transition:border-color .15s}
+.pick:hover{border-color:var(--green)}
+.pick .r1{display:flex;justify-content:space-between;align-items:baseline}
+.pick .sy{font-family:var(--mono);font-size:18px;font-weight:700}
+.pick .nm{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0 8px}
+.pick .pp{font-family:var(--mono);font-size:22px;font-weight:700}
+.pick .rg{font-size:11px;color:#b7c4dc;margin-top:6px;line-height:1.5}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.filters select,.filters input{background:var(--bg2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:12px;font-family:inherit}
+.filters input{flex:1;min-width:120px}
+.nm-cell{font-family:'Be Vietnam Pro',sans-serif;color:var(--muted);font-size:11px;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 footer{color:var(--muted);font-size:12px;line-height:1.6;border-top:1px solid var(--line);padding-top:14px}

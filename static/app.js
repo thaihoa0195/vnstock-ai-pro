@@ -2,8 +2,9 @@
 const VN30 = ["ACB","BCM","BID","BVH","CTG","FPT","GAS","GVR","HDB","HPG","LPB","MBB","MSN","MWG","PLX",
   "SAB","SHB","SSB","SSI","STB","TCB","TPB","VCB","VHM","VIB","VIC","VJC","VNM","VPB","VRE"];
 const $ = (s) => document.querySelector(s);
-const state = { symbol: localStorage.getItem("sym") || "VHM", coneH: 10, btH: "10",
-  pred: null, hist: null, bt: null, ready: false };
+const state = { symbol: localStorage.getItem("sym") || "VHM", coneH: 10, btH: "10", topH: "10",
+  pred: null, hist: null, bt: null, top: null, ready: false };
+const ty = (v) => v == null ? "—" : v >= 1e9 ? (v / 1e9).toLocaleString("vi-VN", { maximumFractionDigits: v >= 1e10 ? 0 : 1 }) + " tỷ" : (v / 1e6).toFixed(0) + " tr";
 
 /* ---------- định dạng ---------- */
 const vnd = (k) => k == null ? "—" : Math.round(k * 1000).toLocaleString("vi-VN");
@@ -83,15 +84,15 @@ async function pollStatus() {
     const el = $("#status");
     el.className = "pill status " + (s.state === "error" ? "error" : (s.has_model && s.has_data ? "ready" : ""));
     let txt = s.message || s.state;
-    if (s.has_model && s.has_data && s.trained_until) txt = `${s.message} · dữ liệu đến ${s.trained_until}`;
+    if (s.has_model && s.has_data && s.trained_until) txt = `${s.message} · quét ${s.scanned} mã · học từ ${s.train_size} mã · dữ liệu đến ${s.trained_until}`;
     el.querySelector(".txt").textContent = txt;
     el.title = s.error || txt;
     const wasReady = state.ready;
     state.ready = s.has_model && s.has_data;
     if (s.state === "error" && !state.ready) banner(`Không tải được dữ liệu: ${s.error || ""}`, true);
-    else if (!state.ready) banner(`Lần chạy đầu cần tải dữ liệu ${s.universe_size} mã VN30 và huấn luyện mô hình (khoảng 3–6 phút). ${s.message || ""}`);
+    else if (!state.ready) banner(`Lần chạy đầu cần quét ${s.universe_size} mã toàn thị trường và huấn luyện mô hình (khoảng 15–25 phút trên máy chủ miễn phí). ${s.message || ""}`);
     else banner(null);
-    if (state.ready && !wasReady) { loadSymbol(state.symbol); loadScan(); loadMarket(); }
+    if (state.ready && !wasReady) { loadSymbol(state.symbol); loadScan(); loadTop(); loadMarket(); }
     if (!state.bt && state.ready) loadBacktest();
   } catch (e) { $("#status .txt").textContent = "Mất kết nối máy chủ"; }
   setTimeout(pollStatus, state.ready && state.bt ? 60000 : 5000);
@@ -131,7 +132,8 @@ async function loadSymbol(sym) {
   try {
     const p = await api(`/api/predict/${sym}`);
     state.pred = p;
-    $("#symSub").textContent = p.in_universe ? "Thuộc rổ VN30 (dữ liệu huấn luyện)" : "Ngoài rổ huấn luyện – độ tin cậy có thể thấp hơn";
+    $("#symSub").textContent = [p.name, p.exchange, p.liq ? `GTGD ${ty(p.liq)}/phiên` : "", p.in_universe ? "trong nhóm huấn luyện" : "ngoài nhóm huấn luyện"].filter(Boolean).join(" · ");
+    if (p.liq != null && p.liq < 1e9) banner(`${sym} giao dịch rất ít (${ty(p.liq)}/phiên) – giá dễ bị làm giá, dự báo kém tin cậy.`, true);
     renderForecast(p); drawCone();
   } catch (e) { $("#forecast").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
@@ -178,7 +180,7 @@ function fmtFeat(f, v) {
 
 /* ---------- kiểm thử ---------- */
 async function loadBacktest() {
-  try { state.bt = await api("/api/backtest"); renderBacktest(); }
+  try { state.bt = await api("/api/backtest"); renderBacktest(); renderTop(); }
   catch (e) { $("#btVerdict").textContent = e.message; }
 }
 
@@ -220,15 +222,42 @@ function renderBacktest() {
 }
 
 /* ---------- radar & nhật ký ---------- */
+let scanTimer;
 async function loadScan() {
+  const qs = new URLSearchParams({ exchange: $("#fEx").value, min_liq: $("#fLiq").value, sort: $("#fSort").value, q: $("#fQ").value.trim(), limit: 300 });
   try {
-    const rows = await api("/api/scan");
-    $("#scanTable tbody").innerHTML = rows.map((r) => `<tr data-s="${r.symbol}">
-      <td><b>${r.symbol}</b></td><td>${vnd(r.close)}</td>
+    const d = await api(`/api/scan?${qs}`);
+    $("#scanSub").textContent = `${d.total.toLocaleString("vi-VN")} / ${d.scanned.toLocaleString("vi-VN")} mã khớp bộ lọc · hiện ${d.rows.length} mã đầu · cập nhật ${(d.updated || "").replace("T", " ")}`;
+    $("#scanTable tbody").innerHTML = d.rows.length ? d.rows.map((r) => `<tr data-s="${r.symbol}">
+      <td><b>${r.symbol}</b><div class="nm-cell">${esc(r.name || "")}</div></td><td>${r.exchange}</td><td>${vnd(r.close)}</td><td>${ty(r.liq)}</td>
       ${[r.p5, r.p10, r.p20].map((p) => `<td class="${pcls(p)}">${pct(p)}</td>`).join("")}
-      <td class="${cls(r.m10)}">${spct(r.m10)}</td></tr>`).join("");
+      <td class="${cls(r.m10)}">${spct(r.m10)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">Không có mã nào khớp bộ lọc</td></tr>`;
     loadTrack();
-  } catch (e) { $("#scanTable tbody").innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`; }
+  } catch (e) { $("#scanTable tbody").innerHTML = `<tr><td colspan="8" class="empty">${esc(e.message)}</td></tr>`; }
+}
+
+async function loadTop() {
+  try { state.top = await api("/api/top"); renderTop(); }
+  catch (e) { $("#topPicks").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+function renderTop() {
+  const t = state.top; if (!t || !t.picks) return;
+  const names = { 5: "1 tuần", 10: "2 tuần", 20: "1 tháng" };
+  $("#topTabs").innerHTML = Object.keys(t.picks).map((h) => `<button class="tab ${h === state.topH ? "active" : ""}" data-h="${h}">${names[h] || h + " phiên"}</button>`).join("");
+  const picks = t.picks[state.topH] || [];
+  $("#topPicks").innerHTML = picks.map((p, i) => `<div class="pick" data-s="${p.symbol}">
+      <div class="r1"><span class="sy">${i + 1}. ${p.symbol}</span><span class="muted small">${p.exchange}</span></div>
+      <div class="nm" title="${esc(p.name)}">${esc(p.name)}${p.sector ? " · " + esc(p.sector) : ""}</div>
+      <div class="r1"><span class="pp ${pcls(p.prob_up)}">${pct(p.prob_up)}</span><span class="fc-v ${p.verdict.code}">${p.verdict.text}</span></div>
+      <div class="rg">Giá ${vnd(p.close)} · GTGD ${ty(p.liq)}<br>Vùng 80%: <b class="down">${vnd(p.close * (1 + p.ret_q10))}</b> – <b class="up">${vnd(p.close * (1 + p.ret_q90))}</b><br>Trung vị: ${spct(p.ret_q50)}</div>
+    </div>`).join("") || '<div class="empty">Chưa có dữ liệu</div>';
+  $("#topSub").textContent = `chọn từ ${t.pool} mã có GTGD ≥ ${ty(t.min_liq)}/phiên · cập nhật ${(t.updated || "").replace("T", " ")}`;
+  const s = state.bt && state.bt.horizons[state.topH];
+  let note = "Xác suất ở đây là ước lượng thống kê, không phải khuyến nghị mua bán. ";
+  if (s && s.ok) note += `Trong kiểm thử walk-forward khung ${state.topH} phiên, khi mô hình nói ≥ 60% thì thực tế tăng ${s.confident_up.hit_rate == null ? "—" : pct(s.confident_up.hit_rate)} số lần (${s.confident_up.n.toLocaleString("vi-VN")} lần); chiến lược mua 5 mã xác suất cao nhất: ${spct(s.strategy.cagr_model)}/năm so với ${spct(s.strategy.cagr_bench)}/năm của nhóm mã thanh khoản cao.`;
+  else note += "Kết quả kiểm thử walk-forward đang được tính – hãy xem mức độ tin cậy khi có.";
+  $("#topNote").textContent = note;
 }
 
 async function loadTrack() {
@@ -256,6 +285,11 @@ function init() {
     document.querySelectorAll("#coneTabs .tab").forEach((t) => t.classList.toggle("active", +t.dataset.h === h)); drawCone();
   });
   $("#btTabs").addEventListener("click", (e) => { const h = e.target.dataset.h; if (h) { state.btH = h; renderBacktest(); } });
+  $("#topTabs").addEventListener("click", (e) => { const h = e.target.dataset.h; if (h) { state.topH = h; renderTop(); } });
+  $("#topPicks").addEventListener("click", (e) => { const c = e.target.closest(".pick"); if (c) { loadSymbol(c.dataset.s); $(".chart-card").scrollIntoView({ behavior: "smooth" }); } });
+  ["#fEx", "#fLiq", "#fSort"].forEach((id) => $(id).addEventListener("change", loadScan));
+  $("#fQ").addEventListener("input", () => { clearTimeout(scanTimer); scanTimer = setTimeout(loadScan, 350); });
+  api("/api/symbols").then((l) => { $("#symbolList").innerHTML = l.map((x) => `<option value="${x.s}">${esc(x.n)} (${x.e})</option>`).join(""); }).catch(() => {});
   $("#scanTable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-s]"); if (tr) { loadSymbol(tr.dataset.s); window.scrollTo({ top: 0, behavior: "smooth" }); } });
   initCharts();
   loadMarket();

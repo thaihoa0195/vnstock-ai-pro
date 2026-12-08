@@ -1,4 +1,3 @@
---extra-index-url https://vnstocks.com/api/simple
 fastapi>=0.110
 uvicorn[standard]>=0.29
 pandas>=2.2
@@ -6,4 +5,4 @@ numpy>=1.26
 scikit-learn>=1.4
 joblib>=1.3
 requests>=2.31
-vnstock>=4.0.8
+# vnstock là tuỳ chọn (cần tài khoản vnstocks.com); không có vẫn chạy bằng API Entrade

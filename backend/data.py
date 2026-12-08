@@ -1,7 +1,7 @@
 """Lấy dữ liệu thị trường Việt Nam.
 
 Nguồn (thử lần lượt, cái nào được dùng cái đó):
-  * Giá/khối lượng: thư viện vnstock (VCI, TCBS) -> API dchart của VNDirect
+  * Giá/khối lượng: API Entrade (DNSE) -> vnstock -> API dchart của VNDirect
   * Giao dịch khối ngoại: API finfo của VNDirect
   * Chỉ số cơ bản (P/E, P/B, ROE theo quý): vnstock
 
@@ -105,6 +105,39 @@ def _prices_vnstock(symbol: str, start: str, end: str, source: str) -> pd.DataFr
     return _normalize_ohlcv(df, symbol)
 
 
+def _prices_entrade(symbol: str, start: str, end: str) -> pd.DataFrame:
+    """API biểu đồ của DNSE/Entrade – nhanh, chạy được từ máy chủ nước ngoài."""
+    is_idx = symbol.upper() in ("VNINDEX", "VN30", "HNX", "HNXINDEX", "UPCOM")
+    t0 = int(pd.Timestamp(start).timestamp())
+    t1 = int((pd.Timestamp(end) + pd.Timedelta(days=1)).timestamp())
+    r = requests.get(
+        f"https://services.entrade.com.vn/chart-api/v2/ohlcs/{'index' if is_idx else 'stock'}",
+        params={"from": t0, "to": t1, "symbol": symbol, "resolution": "1D"},
+        headers=HEADERS, timeout=25,
+    )
+    r.raise_for_status()
+    j = r.json()
+    if not j.get("t"):
+        raise DataError(f"Entrade: không có dữ liệu cho {symbol}")
+    dates = (pd.to_datetime(j["t"], unit="s", utc=True)
+               .tz_convert("Asia/Ho_Chi_Minh").tz_localize(None).normalize())
+    df = pd.DataFrame({"date": dates, "open": j["o"], "high": j["h"],
+                       "low": j["l"], "close": j["c"], "volume": j["v"]})
+    return _normalize_ohlcv(df, symbol)
+
+
+def _prices_vnstock4(symbol: str, start: str, end: str) -> pd.DataFrame:
+    """vnstock bản 4.x (API Market)."""
+    from vnstock import Market
+    _throttle_vnstock()
+    m = Market()
+    if symbol.upper() in ("VNINDEX", "VN30", "HNXINDEX", "UPCOM"):
+        df = m.index(symbol).ohlcv(start=start, end=end)
+    else:
+        df = m.equity(symbol).ohlcv(start=start, end=end)
+    return _normalize_ohlcv(df, symbol)
+
+
 def _prices_vndirect(symbol: str, start: str, end: str) -> pd.DataFrame:
     t0 = int(pd.Timestamp(start).timestamp())
     t1 = int((pd.Timestamp(end) + pd.Timedelta(days=1)).timestamp())
@@ -134,9 +167,10 @@ def get_prices(symbol: str, refresh: bool = False) -> pd.DataFrame:
     end = datetime.now().strftime("%Y-%m-%d")
     errors = []
     attempts = [
+        ("entrade", lambda: _prices_entrade(symbol, START_DATE, end)),
+        ("vnstock4", lambda: _prices_vnstock4(symbol, START_DATE, end)),
         ("vnstock-VCI", lambda: _prices_vnstock(symbol, START_DATE, end, "VCI")),
         ("vndirect", lambda: _prices_vndirect(symbol, START_DATE, end)),
-        ("vnstock-TCBS", lambda: _prices_vnstock(symbol, START_DATE, end, "TCBS")),
     ]
     for name, fn in attempts:
         try:

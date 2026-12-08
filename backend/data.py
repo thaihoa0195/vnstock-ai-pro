@@ -2,7 +2,7 @@
 
 Nguồn (thử lần lượt, cái nào được dùng cái đó):
   * Giá/khối lượng: API Entrade (DNSE) -> vnstock -> API dchart của VNDirect
-  * Giao dịch khối ngoại: API finfo của VNDirect
+  * Giao dịch khối ngoại: CafeF (~1 năm gần nhất) -> API finfo của VNDirect
   * Chỉ số cơ bản (P/E, P/B, ROE theo quý): vnstock
 
 Dữ liệu được lưu đệm thành CSV trong data/cache để không gọi API liên tục.
@@ -190,12 +190,38 @@ def get_prices(symbol: str, refresh: bool = False) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 # Khối ngoại
 # --------------------------------------------------------------------------- #
+def _foreign_cafef(symbol: str) -> pd.DataFrame:
+    """Lịch sử mua/bán của khối ngoại từ CafeF (chỉ có ~250 phiên gần nhất)."""
+    rows, end = [], datetime.now().strftime("%m/%d/%Y")
+    for page in range(1, 16):
+        r = requests.get(
+            "https://cafef.vn/du-lieu/Ajax/PageNew/DataHistory/GDKhoiNgoai.ashx",
+            params={"Symbol": symbol, "StartDate": "01/01/2015", "EndDate": end,
+                    "PageIndex": page, "PageSize": 30},
+            headers=HEADERS, timeout=10,
+        )
+        r.raise_for_status()
+        data = (r.json().get("Data") or {}).get("Data") or []
+        rows += [d for d in data if str(d.get("Symbol", symbol)).upper() == symbol]
+        if len(data) < 30:
+            break
+    if not rows:
+        raise DataError("CafeF: không có dữ liệu khối ngoại")
+    df = pd.DataFrame(rows)
+    out = pd.DataFrame({
+        "date": pd.to_datetime(df["Ngay"], format="%d/%m/%Y", errors="coerce"),
+        "foreign_net_val": pd.to_numeric(df["GtMua"], errors="coerce")
+                           - pd.to_numeric(df["GtBan"], errors="coerce"),
+    })
+    return out.dropna().drop_duplicates("date").sort_values("date").reset_index(drop=True)
+
+
 def _foreign_vndirect(symbol: str) -> pd.DataFrame:
     r = requests.get(
         "https://finfo-api.vndirect.com.vn/v4/foreigns",
         params={"q": f"code:{symbol}~tradingDate:gte:{START_DATE}",
                 "sort": "tradingDate", "size": 5000, "page": 1},
-        headers=HEADERS, timeout=25,
+        headers=HEADERS, timeout=6,
     )
     r.raise_for_status()
     rows = r.json().get("data", [])
@@ -223,12 +249,17 @@ def get_foreign(symbol: str) -> pd.DataFrame:
     cached = _read_cache(path, SLOW_CACHE_HOURS)
     if cached is not None:
         return cached
-    try:
-        df = _foreign_vndirect(symbol)
-        df.to_csv(path, index=False)
-        return df
-    except Exception as e:
-        log.info("Khối ngoại %s: %s", symbol, e)
+    errors = []
+    for name, fn in (("cafef", _foreign_cafef), ("vndirect", _foreign_vndirect)):
+        try:
+            df = fn(symbol)
+            df.to_csv(path, index=False)
+            log.info("Khối ngoại %s: %d phiên từ %s", symbol, len(df), name)
+            return df
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    if errors:
+        log.info("Khối ngoại %s: %s", symbol, " | ".join(errors))
         stale = _read_cache(path, None)
         return stale if stale is not None else pd.DataFrame(columns=["date", "foreign_net_val"])
 

@@ -23,12 +23,26 @@ UNIVERSE = os.environ.get(
 ).split(",")
 INDEX_SYMBOL = "VNINDEX"
 
+# Toàn thị trường (~1.500 mã HOSE/HNX/UPCOM)
+SYMBOLS_FILE = os.path.join(BASE_DIR, "backend", "all_symbols.json")
+SYMBOLS_URL = ("https://raw.githubusercontent.com/thaihoa0195/vnstock-ai-pro/main/"
+               "backend/all_symbols.json")
+# Số mã thanh khoản cao nhất dùng để HUẤN LUYỆN (luôn gồm VN30).
+# Máy chủ miễn phí 512 MB RAM nên không thể học trên cả 1.500 mã.
+TRAIN_TOP_N = int(os.environ.get("TRAIN_TOP_N", 100))
+TRAIN_START = os.environ.get("TRAIN_START", "2016-01-01")
+SCAN_HISTORY_DAYS = 600           # lịch sử tải cho các mã chỉ cần quét
+SCAN_WORKERS = int(os.environ.get("SCAN_WORKERS", 6))
+MIN_ROWS = 130                    # mã có ít hơn ~6 tháng giao dịch thì bỏ qua
+# Biên độ giá theo sàn – dùng để phát hiện ngày chia cổ tức/tách cổ phiếu
+PRICE_LIMIT = {"HOSE": 0.07, "HNX": 0.10, "UPCOM": 0.15}
+
 # Các khung dự báo (số phiên giao dịch)
 HORIZONS = [5, 10, 20]
 
 # Kiểm thử walk-forward
 WF_MIN_TRAIN_DAYS = int(os.environ.get("WF_MIN_TRAIN_DAYS", 500))
-WF_STEP_DAYS = int(os.environ.get("WF_STEP_DAYS", 126))  # huấn luyện lại mỗi ~6 tháng
+WF_STEP_DAYS = int(os.environ.get("WF_STEP_DAYS", 252))  # huấn luyện lại mỗi ~1 năm
 TOP_K = 5                 # số mã chọn mỗi kỳ trong chiến lược thử nghiệm
 COST_ROUNDTRIP = 0.003    # phí + thuế mua-bán ước tính 0,3%
 

@@ -1,4 +1,4 @@
-"""Điều phối: tải dữ liệu, huấn luyện, kiểm thử, dự báo, nhật ký dự báo."""
+"""Điều phối: quét toàn thị trường, huấn luyện, kiểm thử, dự báo, nhật ký dự báo."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,8 @@ import os
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
 
 import joblib
 import numpy as np
@@ -15,13 +16,17 @@ import pandas as pd
 
 from . import data as D
 from .backtest import summarize, walk_forward
-from .config import (BACKTEST_PATH, DB_PATH, HORIZONS, INDEX_SYMBOL, MODEL_PATH,
-                     RETRAIN_HOURS, UNIVERSE)
+from .config import (BACKTEST_PATH, DB_PATH, HORIZONS, INDEX_SYMBOL, MIN_ROWS, MODEL_PATH,
+                     PRICE_LIMIT, RETRAIN_HOURS, SCAN_HISTORY_DAYS, SCAN_WORKERS,
+                     TRAIN_START, TRAIN_TOP_N, UNIVERSE)
 from .features import (FEATURES, add_cross_sectional, add_labels, cross_sectional_for,
                        symbol_features)
 from .model import Forecaster
 
 log = logging.getLogger(__name__)
+
+TOP_MIN_LIQ = 5e9      # Top 5 đề xuất: chỉ xét mã giao dịch TB >= 5 tỷ đồng/phiên
+SCAN_MIN_LIQ = 1e9     # Radar mặc định ẩn mã giao dịch < 1 tỷ đồng/phiên
 
 
 class Service:
@@ -29,12 +34,15 @@ class Service:
         self.lock = threading.RLock()
         self.model: Forecaster | None = None
         self.model_time = 0.0
-        self.panel: pd.DataFrame | None = None
+        self.panel: pd.DataFrame | None = None       # dữ liệu huấn luyện (top thanh khoản)
         self.index_df: pd.DataFrame | None = None
+        self.scan_df: pd.DataFrame | None = None     # dự báo cho toàn thị trường
+        self.scan_time: str | None = None
         self.backtest: dict | None = None
         self.status = {"state": "starting", "message": "Đang khởi động…", "error": None}
         self._busy = False
         self._pred_cache: dict = {}
+        self.symbols = {s["symbol"]: s for s in D.load_symbols()}
         self._init_db()
         self._load_saved()
 
@@ -61,62 +69,154 @@ class Service:
                 q10 REAL, q50 REAL, q90 REAL, created_at TEXT,
                 PRIMARY KEY (date, symbol, horizon))""")
 
-    # ------------------------------------------------------------------ #
-    # Dữ liệu
-    # ------------------------------------------------------------------ #
     def _set(self, state, message, error=None):
         self.status = {"state": state, "message": message, "error": error,
                        "updated": datetime.now().isoformat(timespec="seconds")}
         log.info("[%s] %s", state, message)
 
-    def _symbol_frame(self, sym: str, idx: pd.DataFrame, refresh=False) -> pd.DataFrame:
-        px = D.get_prices(sym, refresh=refresh)
-        f = symbol_features(px, idx, D.get_foreign(sym), D.get_fundamentals(sym))
+    # ------------------------------------------------------------------ #
+    # Dữ liệu
+    # ------------------------------------------------------------------ #
+    def _limit(self, sym: str):
+        ex = self.symbols.get(sym, {}).get("exchange")
+        return PRICE_LIMIT.get(ex, 0.15)
+
+    def _frame(self, sym: str, idx: pd.DataFrame, full: bool, foreign: bool,
+               refresh=False) -> pd.DataFrame:
+        start = None if full else (datetime.now() - timedelta(days=SCAN_HISTORY_DAYS)).strftime("%Y-%m-%d")
+        px = D.get_prices(sym, refresh=refresh, start=start, limit=self._limit(sym))
+        if full:
+            px = px[px["date"] >= pd.Timestamp(TRAIN_START) - pd.Timedelta(days=400)]
+        if len(px) < MIN_ROWS:
+            raise D.DataError(f"{sym}: chưa đủ lịch sử giao dịch")
+        f = symbol_features(px, idx, D.get_foreign(sym) if foreign else None,
+                            D.get_fundamentals(sym) if full else None)
         f = add_labels(f, HORIZONS)
+        cols = [c for c in FEATURES if c in f.columns]
+        f[cols] = f[cols].astype("float32")
         f["symbol"] = sym
+        f["liq"] = float((px["close"] * 1000 * px["volume"]).tail(20).mean())
         return f.reset_index()
 
-    def build_panel(self, refresh=False) -> pd.DataFrame:
-        idx = D.get_prices(INDEX_SYMBOL, refresh=refresh)
-        frames, failed = [], []
-        for i, sym in enumerate(UNIVERSE):
-            self._set("loading", f"Tải dữ liệu {sym} ({i + 1}/{len(UNIVERSE)})…")
-            try:
-                frames.append(self._symbol_frame(sym, idx, refresh))
-            except Exception as e:
-                failed.append(sym)
-                log.warning("Bỏ qua %s: %s", sym, e)
+    def scan_market(self, idx: pd.DataFrame, refresh=False) -> pd.DataFrame:
+        """Đặc trưng phiên mới nhất của toàn bộ ~1.500 mã (tải song song)."""
+        syms = list(self.symbols)
+        last_idx = idx["date"].max()
+        rows, done = [], 0
+
+        def work(sym):
+            f = self._frame(sym, idx, full=False, foreign=False, refresh=refresh)
+            last = f.iloc[-1]
+            if last["date"] < last_idx - pd.Timedelta(days=14):  # đã ngừng giao dịch
+                return None
+            return last
+
+        with ThreadPoolExecutor(SCAN_WORKERS) as ex:
+            futs = {ex.submit(work, s): s for s in syms}
+            for fut in as_completed(futs):
+                done += 1
+                if done % 50 == 0:
+                    self._set(self.status["state"] if self.model else "loading",
+                              f"Quét toàn thị trường: {done}/{len(syms)} mã…")
+                try:
+                    r = fut.result()
+                    if r is not None:
+                        rows.append(r)
+                except Exception as e:
+                    log.debug("scan %s: %s", futs[fut], e)
+        snap = pd.DataFrame(rows).reset_index(drop=True)
+        log.info("Quét xong %d/%d mã có dữ liệu", len(snap), len(syms))
+        return snap
+
+    def build_panel(self, train_syms: list[str], idx: pd.DataFrame, refresh=False) -> pd.DataFrame:
+        frames, done = [], 0
+        with ThreadPoolExecutor(4) as ex:
+            futs = {ex.submit(self._frame, s, idx, True, True, refresh): s for s in train_syms}
+            for fut in as_completed(futs):
+                done += 1
+                if done % 10 == 0:
+                    self._set(self.status["state"] if self.model else "loading",
+                              f"Tải dữ liệu huấn luyện: {done}/{len(train_syms)} mã…")
+                try:
+                    frames.append(fut.result())
+                except Exception as e:
+                    log.warning("Bỏ qua %s: %s", futs[fut], e)
         if len(frames) < 5:
             raise D.DataError("Không tải được đủ dữ liệu (cần ít nhất 5 mã). "
                               "Nguồn dữ liệu có thể đang chặn hoặc lỗi mạng.")
         panel = pd.concat(frames, ignore_index=True)
+        del frames
+        panel = panel[panel["date"] >= pd.Timestamp(TRAIN_START)]
         panel = add_cross_sectional(panel)
-        # Bỏ giai đoạn đầu chưa đủ dữ liệu tính MA200
         panel = panel[panel["dist_ma200"].notna()].reset_index(drop=True)
-        with self.lock:
-            self.panel, self.index_df = panel, idx
-        if failed:
-            log.warning("Không tải được: %s", ", ".join(failed))
+        for c in ("breadth_ma50", "cs_rank_ret20", "cs_rank_ret60"):
+            panel[c] = panel[c].astype("float32")
         return panel
 
+    def _choose_train(self, snap: pd.DataFrame) -> list[str]:
+        top = snap.sort_values("liq", ascending=False)["symbol"].head(TRAIN_TOP_N).tolist()
+        have = set(snap["symbol"])
+        return list(dict.fromkeys([s for s in UNIVERSE if s in have] + top))
+
     # ------------------------------------------------------------------ #
-    # Huấn luyện + kiểm thử
+    # Huấn luyện + kiểm thử + radar
     # ------------------------------------------------------------------ #
-    def train(self, refresh=True, run_backtest=True):
-        if self._busy:
-            return
-        self._busy = True
-        try:
-            panel = self.build_panel(refresh=refresh)
-            self._set("training", f"Huấn luyện mô hình trên {len(panel):,} dòng dữ liệu…")
+    def _refresh_all(self, retrain: bool, refresh: bool):
+        idx = D.get_prices(INDEX_SYMBOL, refresh=refresh)
+        state = "ready" if self.model else "loading"
+        self._set(state, f"Quét toàn thị trường ({len(self.symbols)} mã)…")
+        snap = self.scan_market(idx, refresh=refresh)
+        train_syms = self._choose_train(snap)
+        panel = self.build_panel(train_syms, idx, refresh=refresh)
+        with self.lock:
+            self.panel, self.index_df = panel, idx
+        if retrain or self.model is None:
+            self._set("training" if self.model is None else "ready",
+                      f"Huấn luyện mô hình trên {len(panel):,} dòng ({panel['symbol'].nunique()} mã)…")
             model = Forecaster(HORIZONS).fit(panel)
             joblib.dump({"model": model, "time": time.time()}, MODEL_PATH)
             with self.lock:
                 self.model, self.model_time = model, time.time()
                 self._pred_cache.clear()
-            self._set("ready", "Mô hình sẵn sàng")
+        self._set("ready", "Tính dự báo cho toàn thị trường…")
+        self._compute_scan(snap)
+        self._log_top_picks()
+        self._set("ready", "Mô hình sẵn sàng")
+
+    def _compute_scan(self, snap: pd.DataFrame):
+        panel, model = self.panel, self.model
+        last_rows = panel.sort_values("date").groupby("symbol").tail(1).set_index("symbol")
+        ref_day = panel[panel["date"] == panel["date"].max()]
+        rows = []
+        for _, r in snap.iterrows():
+            sym = r["symbol"]
+            if sym in last_rows.index and last_rows.loc[sym, "date"] >= r["date"]:
+                row = last_rows.loc[sym].copy()
+                row["symbol"] = sym
+                row["liq"] = r["liq"]
+            else:
+                row = cross_sectional_for(r, ref_day)
+            rows.append(row)
+        X = pd.DataFrame(rows).reset_index(drop=True)
+        X[FEATURES] = X[FEATURES].astype(float)
+        pred = model.predict_batch(X)
+        out = pd.concat([X[["symbol", "date", "close", "liq", "foreign_net_20"]], pred], axis=1)
+        out["name"] = out["symbol"].map(lambda s: self.symbols.get(s, {}).get("name", ""))
+        out["sector"] = out["symbol"].map(lambda s: self.symbols.get(s, {}).get("sector", ""))
+        out["exchange"] = out["symbol"].map(lambda s: self.symbols.get(s, {}).get("exchange", ""))
+        out["date"] = out["date"].map(lambda d: str(pd.Timestamp(d).date()))
+        with self.lock:
+            self.scan_df = out
+            self.scan_time = datetime.now().isoformat(timespec="minutes")
+
+    def train(self, refresh=True, run_backtest=True, retrain=True):
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            self._refresh_all(retrain=retrain, refresh=refresh)
             if run_backtest and (self.backtest is None or self._backtest_stale()):
-                self.run_backtest(panel)
+                self.run_backtest(self.panel)
         except Exception as e:
             log.exception("Huấn luyện lỗi")
             self._set("error" if self.model is None else "ready",
@@ -138,7 +238,7 @@ class Service:
             res = walk_forward(panel, h, progress=lambda m: self._set("ready", f"Mô hình sẵn sàng · {m}"))
             results[str(h)] = summarize(res, h)
         bt = {"created": datetime.now().isoformat(timespec="seconds"),
-              "universe": UNIVERSE, "horizons": results}
+              "universe": sorted(panel["symbol"].unique().tolist()), "horizons": results}
         with open(BACKTEST_PATH, "w", encoding="utf-8") as fh:
             json.dump(bt, fh, ensure_ascii=False)
         with self.lock:
@@ -146,24 +246,15 @@ class Service:
         self._set("ready", "Mô hình sẵn sàng")
 
     def ensure_fresh(self):
-        """Gọi định kỳ: huấn luyện lại ở luồng nền nếu mô hình đã cũ."""
+        """Gọi định kỳ: cập nhật ở luồng nền nếu mô hình/dữ liệu đã cũ."""
+        if self._busy:
+            return
         stale = self.model is None or (time.time() - self.model_time) > RETRAIN_HOURS * 3600
-        if stale and not self._busy:
+        if stale:
             threading.Thread(target=self.train, daemon=True).start()
-        elif self.model is not None and self.panel is None and not self._busy:
-            # Có mô hình đã lưu nhưng chưa có dữ liệu trong RAM
-            def _load():
-                self._busy = True
-                try:
-                    self.build_panel()
-                    self._set("ready", "Mô hình sẵn sàng")
-                    if self.backtest is None or self._backtest_stale():
-                        self.run_backtest(self.panel)
-                except Exception as e:
-                    self._set("error", "Lỗi tải dữ liệu", str(e))
-                finally:
-                    self._busy = False
-            threading.Thread(target=_load, daemon=True).start()
+        elif self.panel is None or self.scan_df is None:
+            threading.Thread(target=self.train, kwargs={"refresh": False, "retrain": False},
+                             daemon=True).start()
 
     # ------------------------------------------------------------------ #
     # Dự báo
@@ -172,12 +263,11 @@ class Service:
         return self.model is not None and self.panel is not None
 
     def _latest_row(self, sym: str):
-        sym = sym.upper()
         panel = self.panel
-        if sym in UNIVERSE and (panel["symbol"] == sym).any():
-            rows = panel[panel["symbol"] == sym]
-            return rows.iloc[[-1]].copy(), rows
-        f = self._symbol_frame(sym, self.index_df)
+        rows = panel[panel["symbol"] == sym]
+        if len(rows):
+            return rows.iloc[[-1]].copy(), True
+        f = self._frame(sym, self.index_df, full=False, foreign=True)
         f = f[f["dist_ma50"].notna()]
         if f.empty:
             raise D.DataError(f"{sym}: chưa đủ lịch sử giao dịch (cần ~1 năm)")
@@ -185,8 +275,7 @@ class Service:
         day = panel[panel["date"] == last["date"]]
         if day.empty:
             day = panel[panel["date"] == panel["date"].max()]
-        last = cross_sectional_for(last, day)
-        return pd.DataFrame([last]), f
+        return pd.DataFrame([cross_sectional_for(last, day)]), False
 
     def predict(self, sym: str, explain: bool = True) -> dict:
         sym = sym.upper().strip()
@@ -195,7 +284,7 @@ class Service:
             return self._pred_cache[key]
         with self.lock:
             model = self.model
-        X, hist = self._latest_row(sym)
+        X, in_train = self._latest_row(sym)
         X[FEATURES] = X[FEATURES].astype(float)
         close = float(X["close"].iloc[0])
         date = str(pd.Timestamp(X["date"].iloc[0]).date())
@@ -211,9 +300,13 @@ class Service:
             })
         main_h = 10 if 10 in HORIZONS else HORIZONS[0]
         raw = {k: (None if pd.isna(X[k].iloc[0]) else float(X[k].iloc[0])) for k in FEATURES}
+        meta = self.symbols.get(sym, {})
         result = {
             "symbol": sym, "date": date, "close": close,
-            "in_universe": sym in UNIVERSE,
+            "name": meta.get("name", ""), "sector": meta.get("sector", ""),
+            "exchange": meta.get("exchange", ""),
+            "in_universe": in_train,
+            "liq": float(X["liq"].iloc[0]) if "liq" in X else None,
             "horizons": horizons,
             "drivers": model.explain(X, main_h) if explain else [],
             "drivers_horizon": main_h,
@@ -228,23 +321,48 @@ class Service:
         self._pred_cache[key] = result
         return result
 
-    def scan(self) -> list[dict]:
-        out = []
-        for sym in UNIVERSE:
-            try:
-                r = self.predict(sym, explain=False)
-                out.append({"symbol": sym, "close": r["close"], "date": r["date"],
-                            **{f"p{x['horizon']}": x["prob_up"] for x in r["horizons"]},
-                            **{f"m{x['horizon']}": x["ret_q50"] for x in r["horizons"]}})
-            except Exception as e:
-                log.info("scan %s: %s", sym, e)
-        main = 10 if 10 in HORIZONS else HORIZONS[0]
-        out.sort(key=lambda r: r.get(f"p{main}", 0), reverse=True)
-        return out
+    def scan(self, exchange: str = "", min_liq: float = SCAN_MIN_LIQ, q: str = "",
+             sort: str = "p10", limit: int = 200) -> dict:
+        df = self.scan_df
+        if df is None:
+            return {"rows": [], "total": 0, "scanned": 0, "updated": None}
+        d = df
+        if exchange:
+            d = d[d["exchange"] == exchange.upper()]
+        if min_liq:
+            d = d[d["liq"] >= min_liq]
+        if q:
+            qq = q.upper()
+            d = d[d["symbol"].str.contains(qq) | d["name"].str.upper().str.contains(qq, regex=False)]
+        if sort not in d.columns:
+            sort = "p10"
+        d = d.sort_values(sort, ascending=False)
+        rows = json.loads(d.head(limit).to_json(orient="records", force_ascii=False))
+        return {"rows": rows, "total": int(len(d)), "scanned": int(len(df)),
+                "updated": self.scan_time}
+
+    def top_picks(self, n: int = 5) -> dict:
+        df = self.scan_df
+        if df is None:
+            return {}
+        liquid = df[df["liq"] >= TOP_MIN_LIQ]
+        out = {}
+        for h in HORIZONS:
+            d = liquid.sort_values(f"p{h}", ascending=False).head(n)
+            out[str(h)] = [{
+                "symbol": r.symbol, "name": r.name, "sector": r.sector, "exchange": r.exchange,
+                "close": float(r.close), "liq": float(r.liq), "prob_up": float(getattr(r, f"p{h}")),
+                "ret_q10": float(getattr(r, f"lo{h}")), "ret_q50": float(getattr(r, f"m{h}")),
+                "ret_q90": float(getattr(r, f"hi{h}")),
+                "verdict": verdict(float(getattr(r, f"p{h}"))),
+            } for r in d.itertuples()]
+        return {"picks": out, "min_liq": TOP_MIN_LIQ, "pool": int(len(liquid)),
+                "updated": self.scan_time}
 
     def history(self, sym: str, days: int = 500) -> list[dict]:
-        px = D.get_prices(sym.upper())
-        px = px.tail(days)
+        sym = sym.upper()
+        start = (datetime.now() - timedelta(days=int(days * 1.5) + 30)).strftime("%Y-%m-%d")
+        px = D.get_prices(sym, start=start, limit=self._limit(sym)).tail(days)
         return [{"time": str(pd.Timestamp(r.date).date()), "open": r.open, "high": r.high,
                  "low": r.low, "close": r.close, "volume": float(r.volume)}
                 for r in px.itertuples()]
@@ -259,20 +377,36 @@ class Service:
         return {"date": str(pd.Timestamp(last["date"]).date()), "close": float(last["close"]),
                 "change": float(last["close"] / prev["close"] - 1), "breadth_ma50": breadth}
 
+    def symbol_list(self) -> list[dict]:
+        return [{"s": s, "n": m.get("name", ""), "e": m.get("exchange", "")}
+                for s, m in sorted(self.symbols.items())]
+
     # ------------------------------------------------------------------ #
     # Nhật ký dự báo – để đối chiếu với kết quả thật sau này
     # ------------------------------------------------------------------ #
-    def _log_prediction(self, r: dict):
+    def _log_rows(self, rows):
         try:
             with sqlite3.connect(DB_PATH) as con:
-                for x in r["horizons"]:
-                    con.execute(
-                        "INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?)",
-                        (r["date"], r["symbol"], x["horizon"], r["close"], x["prob_up"],
-                         x["ret_q10"], x["ret_q50"], x["ret_q90"],
-                         datetime.now().isoformat(timespec="seconds")))
+                con.executemany("INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?)", rows)
         except Exception as e:
             log.warning("Không ghi được nhật ký: %s", e)
+
+    def _log_prediction(self, r: dict):
+        now = datetime.now().isoformat(timespec="seconds")
+        self._log_rows([(r["date"], r["symbol"], x["horizon"], r["close"], x["prob_up"],
+                         x["ret_q10"], x["ret_q50"], x["ret_q90"], now) for x in r["horizons"]])
+
+    def _log_top_picks(self):
+        """Ghi lại Top 5 mỗi ngày để sau này chấm điểm công khai."""
+        tp = self.top_picks().get("picks", {})
+        df = self.scan_df.set_index("symbol")
+        now = datetime.now().isoformat(timespec="seconds")
+        rows = []
+        for h, picks in tp.items():
+            for p in picks:
+                rows.append((df.loc[p["symbol"], "date"], p["symbol"], int(h), p["close"],
+                             p["prob_up"], p["ret_q10"], p["ret_q50"], p["ret_q90"], now))
+        self._log_rows(rows)
 
     def track_record(self) -> dict:
         with sqlite3.connect(DB_PATH) as con:
@@ -280,9 +414,10 @@ class Service:
         if df.empty:
             return {"evaluated": 0, "pending": 0, "rows": [], "by_horizon": {}}
         rows, pending = [], 0
+        start = (datetime.now() - timedelta(days=SCAN_HISTORY_DAYS)).strftime("%Y-%m-%d")
         for sym, g in df.groupby("symbol"):
             try:
-                px = D.get_prices(sym).set_index("date")["close"]
+                px = D.get_prices(sym, start=start, limit=self._limit(sym)).set_index("date")["close"]
             except Exception:
                 continue
             dates = px.index
@@ -292,7 +427,7 @@ class Service:
                 if pos >= len(dates) or tgt >= len(dates):
                     pending += 1
                     continue
-                actual = float(px.iloc[tgt] / r.close - 1)
+                actual = float(px.iloc[tgt] / px.iloc[pos] - 1)
                 rows.append({"date": r.date, "symbol": sym, "horizon": int(r.horizon),
                              "prob_up": r.prob_up, "actual_return": actual,
                              "hit": bool((r.prob_up >= 0.5) == (actual > 0)),
@@ -309,11 +444,14 @@ class Service:
 
     def status_dict(self) -> dict:
         return {**self.status, "busy": self._busy, "has_model": self.model is not None,
-                "has_data": self.panel is not None,
+                "has_data": self.panel is not None and self.scan_df is not None,
                 "trained_until": self.model.trained_until if self.model else None,
                 "model_age_hours": round((time.time() - self.model_time) / 3600, 1)
                 if self.model else None,
-                "universe_size": len(UNIVERSE), "horizons": HORIZONS}
+                "universe_size": len(self.symbols),
+                "train_size": int(self.panel["symbol"].nunique()) if self.panel is not None else None,
+                "scanned": int(len(self.scan_df)) if self.scan_df is not None else None,
+                "horizons": HORIZONS}
 
 
 def verdict(p: float) -> dict:

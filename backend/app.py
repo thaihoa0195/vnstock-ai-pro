@@ -82,9 +82,21 @@ def predict(symbol: str):
 
 
 @app.get("/api/scan")
-def scan():
+def scan(exchange: str = "", min_liq: float = 1e9, q: str = "", sort: str = "p10", limit: int = 200):
     _need_ready()
-    return svc.scan()
+    return svc.scan(exchange=exchange, min_liq=min_liq, q=q[:30], sort=sort,
+                    limit=max(10, min(limit, 2000)))
+
+
+@app.get("/api/top")
+def top():
+    _need_ready()
+    return svc.top_picks()
+
+
+@app.get("/api/symbols")
+def symbols():
+    return svc.symbol_list()
 
 
 @app.get("/api/backtest")

@@ -20,7 +20,10 @@ import numpy as np
 import pandas as pd
 import requests
 
-from .config import CACHE_DIR, START_DATE, PRICE_CACHE_HOURS, SLOW_CACHE_HOURS
+import json
+
+from .config import (CACHE_DIR, START_DATE, PRICE_CACHE_HOURS, SLOW_CACHE_HOURS,
+                     SYMBOLS_FILE, SYMBOLS_URL, UNIVERSE)
 
 log = logging.getLogger(__name__)
 
@@ -144,7 +147,7 @@ def _prices_vndirect(symbol: str, start: str, end: str) -> pd.DataFrame:
     r = requests.get(
         "https://dchart-api.vndirect.com.vn/dchart/history",
         params={"resolution": "D", "symbol": symbol, "from": t0, "to": t1},
-        headers=HEADERS, timeout=25,
+        headers=HEADERS, timeout=8,
     )
     r.raise_for_status()
     j = r.json()
@@ -157,34 +160,100 @@ def _prices_vndirect(symbol: str, start: str, end: str) -> pd.DataFrame:
     return _normalize_ohlcv(df, symbol)
 
 
-def get_prices(symbol: str, refresh: bool = False) -> pd.DataFrame:
+def get_prices(symbol: str, refresh: bool = False, start: str | None = None,
+               limit: float | None = None) -> pd.DataFrame:
+    """Giá ngày. start=None -> toàn bộ lịch sử từ START_DATE; start=ngày -> lịch sử ngắn
+    (dùng khi quét cả thị trường). limit = biên độ sàn để điều chỉnh chia tách/cổ tức."""
     symbol = symbol.upper().strip()
-    path = _cache_file("px", symbol)
+    short = start is not None
+    path = _cache_file("pxs" if short else "px", symbol)
     if not refresh:
         cached = _read_cache(path, PRICE_CACHE_HOURS)
+        if cached is None and short:  # dùng bản đầy đủ nếu đã có
+            cached = _read_cache(_cache_file("px", symbol), PRICE_CACHE_HOURS)
         if cached is not None:
-            return cached
+            return adjust_corporate_actions(cached, limit)
+    start = start or START_DATE
     end = datetime.now().strftime("%Y-%m-%d")
     errors = []
     attempts = [
-        ("entrade", lambda: _prices_entrade(symbol, START_DATE, end)),
-        ("vnstock4", lambda: _prices_vnstock4(symbol, START_DATE, end)),
-        ("vnstock-VCI", lambda: _prices_vnstock(symbol, START_DATE, end, "VCI")),
-        ("vndirect", lambda: _prices_vndirect(symbol, START_DATE, end)),
+        ("entrade", lambda: _prices_entrade(symbol, start, end)),
+        ("vnstock4", lambda: _prices_vnstock4(symbol, start, end)),
+        ("vnstock-VCI", lambda: _prices_vnstock(symbol, start, end, "VCI")),
     ]
+    if not short:  # VNDirect chậm/bị chặn từ máy chủ nước ngoài: chỉ thử khi cần đủ lịch sử
+        attempts.append(("vndirect", lambda: _prices_vndirect(symbol, start, end)))
     for name, fn in attempts:
         try:
             df = fn()
             df.to_csv(path, index=False)
-            log.info("Giá %s: %d phiên từ %s", symbol, len(df), name)
-            return df
+            log.debug("Giá %s: %d phiên từ %s", symbol, len(df), name)
+            return adjust_corporate_actions(df, limit)
         except Exception as e:  # thử nguồn tiếp theo
             errors.append(f"{name}: {e}")
     stale = _read_cache(path, None)
     if stale is not None:
         log.warning("Dùng dữ liệu cũ cho %s (%s)", symbol, "; ".join(errors))
-        return stale
+        return adjust_corporate_actions(stale, limit)
     raise DataError(f"Không lấy được giá {symbol}: " + " | ".join(errors))
+
+
+def adjust_corporate_actions(df: pd.DataFrame, limit: float | None) -> pd.DataFrame:
+    """Nguồn giá trả về giá CHƯA điều chỉnh. Ngày chia cổ tức bằng cổ phiếu / tách cổ
+    phiếu làm giá "rơi" vượt biên độ sàn – không phải biến động thật. Phát hiện các
+    bước nhảy vượt biên độ và điều chỉnh lùi toàn bộ giá trước đó."""
+    if limit is None or len(df) < 2:
+        return df
+    df = df.sort_values("date").reset_index(drop=True)
+    c = df["close"].to_numpy(dtype=float)
+    ratio = c[1:] / c[:-1]
+    gap_days = df["date"].diff().dt.days.to_numpy()[1:]
+    jumps = np.where(((ratio < 1 - limit - 0.01) | (ratio > 1 + limit + 0.01)) & (gap_days < 20))[0]
+    if len(jumps) == 0:
+        return df
+    df = df.copy()
+    factor = np.ones(len(df))
+    for j in jumps:  # j: chỉ số phiên trước bước nhảy
+        factor[: j + 1] *= ratio[j]
+    for col in ("open", "high", "low", "close"):
+        df[col] = df[col] * factor
+    df["volume"] = df["volume"] / factor
+    return df
+
+
+# --------------------------------------------------------------------------- #
+# Danh sách mã toàn thị trường
+# --------------------------------------------------------------------------- #
+_symbols_cache: list[dict] | None = None
+
+
+def load_symbols() -> list[dict]:
+    """~1.520 mã cổ phiếu (mã, tên, ngành, sàn). Không có file thì tải từ GitHub."""
+    global _symbols_cache
+    if _symbols_cache is not None:
+        return _symbols_cache
+    data = None
+    for path in (SYMBOLS_FILE, os.path.join(CACHE_DIR, "all_symbols.json")):
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                break
+            except Exception:
+                pass
+    if data is None:
+        try:
+            r = requests.get(SYMBOLS_URL, headers=HEADERS, timeout=20)
+            r.raise_for_status()
+            data = r.json()
+            with open(os.path.join(CACHE_DIR, "all_symbols.json"), "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False)
+        except Exception as e:
+            log.warning("Không tải được danh sách mã: %s – chỉ dùng VN30", e)
+            data = [{"symbol": s, "exchange": "HOSE", "name": s, "sector": ""} for s in UNIVERSE]
+    _symbols_cache = [s for s in data
+                      if not s.get("is_index") and len(str(s.get("symbol", ""))) == 3]
+    return _symbols_cache
 
 
 # --------------------------------------------------------------------------- #

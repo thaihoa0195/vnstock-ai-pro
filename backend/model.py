@@ -119,6 +119,16 @@ class Forecaster:
             out[h] = {"prob_up": p, "q10": qs[0], "q50": qs[1], "q90": qs[2]}
         return out
 
+    def predict_batch(self, X: pd.DataFrame) -> pd.DataFrame:
+        """Dự báo cho nhiều mã cùng lúc (dùng cho radar toàn thị trường)."""
+        out = pd.DataFrame(index=X.index)
+        Xp = _prep(X, self.dead)
+        for h in self.horizons:
+            out[f"p{h}"] = self.classifiers[h].predict_proba(X)
+            qs = np.sort(np.vstack([self.quantiles[h][q].predict(Xp) for q in QUANTILES]), axis=0)
+            out[f"lo{h}"], out[f"m{h}"], out[f"hi{h}"] = qs[0], qs[1], qs[2]
+        return out
+
     def explain(self, X: pd.DataFrame, horizon: int, top: int = 6) -> list[dict]:
         """Giải thích cục bộ: thay từng đặc trưng bằng giá trị trung vị và xem
         xác suất thay đổi bao nhiêu -> yếu tố nào đang đẩy xác suất lên/xuống."""
